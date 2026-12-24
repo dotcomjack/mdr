@@ -14,13 +14,15 @@ curl -fsSL https://markdownregistry.com/install.sh | sh
 
 Puts `mdr` in `~/.local/bin`. Read it first: [install.sh](https://markdownregistry.com/install.sh) and [mdr.mjs](https://markdownregistry.com/mdr.mjs).
 
-Or run it from npm, where it ships as `modelranch` (with `mdr` as an alias):
+Or run it from npm, with nothing to install:
 
 ```sh
-npx modelranch search pdf
-npx modelranch add anthropics/skills/pdf        # pinned, recorded in mdr.lock
-npx modelranch outdated                         # what moved upstream, with its audit grade
+npx markdownregistry search pdf
+npx markdownregistry add anthropics/skills/pdf        # pinned, recorded in mdr.lock
+npx markdownregistry outdated                         # what moved upstream, with its audit grade
 ```
+
+`modelranch` on npm is the same program with [modelranch.com](https://modelranch.com) as its home. Both packages are in [`packages/`](packages), and [one workflow](.github/workflows/publish.yml) publishes them with no token, only when each file is byte for byte the one its site serves.
 
 ## Commands
 
@@ -28,7 +30,7 @@ npx modelranch outdated                         # what moved upstream, with its 
 mdr search <query>                    find artifacts
 mdr info <owner/repo/name>            versions, audit grade, badge
 mdr add <owner/repo/name>[@version]   install pinned, record in mdr.lock
-      --agent claude|codex|cursor|opencode   (default claude)   --dir PATH   --force
+      --agent claude|codex|cursor|opencode|kiro   (default claude)   --dir PATH   --force
 mdr install                           install every mdr.lock entry at its pinned hash
 mdr outdated                          what moved upstream, with the new audit grade
 mdr verify [--min-grade A|B|C|D]      CI gate: pins still resolve and meet the grade floor

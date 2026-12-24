@@ -1,0 +1,99 @@
+# Publish the mdr command line tool to npm under both of its names, with no token anywhere.
+#
+# npm Trusted Publishing: GitHub mints a short-lived identity for this repository and this file name, and npm takes it for
+# a publish. Nothing is stored. This repository is public, so every version also carries a provenance statement anybody can check
+# (npm audit signatures). Renaming this file stops publishing until npm's trusted publisher is changed too.
+#
+# The two packages are the same program with a different home. Each one must be byte for byte the file its own site serves, or
+# nothing is published.
+name: publish
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  # Never cancel a publish in flight: it can leave the registry half told.
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: markdownregistry, host: markdownregistry.com }
+          - { package: modelranch, host: modelranch.com }
+    defaults:
+      run:
+        working-directory: packages/${{ matrix.package }}
+    env:
+      PACKAGE: ${{ matrix.package }}
+      HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: npm must be new enough
+        run: |
+          set -euo pipefail
+          v=$(npm --version); min=11.5.1
+          test "$(printf '%s\n%s\n' "$min" "$v" | sort -V | head -1)" = "$min" || { echo "REFUSED: npm $v cannot do trusted publishing, need $min or newer"; exit 1; }
+
+      - name: One version everywhere
+        run: |
+          set -euo pipefail
+          have=$(node -p "require('./package.json').version")
+          said=$(node "bin/$PACKAGE.mjs" --version)
+          echo "package.json $have, the program says $said, the ref is $GITHUB_REF_NAME"
+          test "$have" = "$said"
+          case "$GITHUB_REF" in refs/tags/*) test "$GITHUB_REF_NAME" = "v$have" ;; esac
+
+      - name: It is the file the site serves
+        # The address a stranger uses, with its five minute cache waited out.
+        run: |
+          set -euo pipefail
+          want=$(sha256sum "bin/$PACKAGE.mjs" | cut -d' ' -f1)
+          for i in $(seq 1 13); do
+            got=$(curl -fsSL "https://$HOST/mdr.mjs" | sha256sum | cut -d' ' -f1)
+            if [ "$got" = "$want" ]; then echo "identical: $got"; exit 0; fi
+            echo "served $got, packed $want (try $i of 13)"; sleep 30
+          done
+          echo "REFUSED: $HOST never served this file"; exit 1
+
+      - name: Publish, unless this version is there already
+        run: |
+          set -euo pipefail
+          have=$(node -p "require('./package.json').version")
+          if npm view "$PACKAGE@$have" version 2>/dev/null | grep -qx "$have"; then echo "$PACKAGE@$have is published"; exit 0; fi
+          npm publish --access public
+
+      - name: Prove it from the outside
+        # npm takes a publish before the file can be downloaded: 4.5 minutes, measured once.
+        run: |
+          set -euo pipefail
+          have=$(node -p "require('./package.json').version")
+          want=$(sha256sum "bin/$PACKAGE.mjs" | cut -d' ' -f1)
+          for i in $(seq 1 32); do
+            if curl -fsSL "https://registry.npmjs.org/$PACKAGE/-/$PACKAGE-$have.tgz" -o "$RUNNER_TEMP/p.tgz"; then
+              got=$(tar -xzOf "$RUNNER_TEMP/p.tgz" "package/bin/$PACKAGE.mjs" | sha256sum | cut -d' ' -f1)
+              test "$got" = "$want" && echo "npm hands out $got" && exit 0
+              echo "REFUSED: npm hands out $got, not $want"; exit 1
+            fi
+            sleep 15
+          done
+          echo "NOT PROVEN: the package cannot be downloaded yet"; exit 1
