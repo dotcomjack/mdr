@@ -1,0 +1,196 @@
+# Skill check, from https://markdownregistry.com
+#
+# On a pull request that adds or changes a SKILL.md, this asks https://markdownregistry.com what each one is: a saved version of a
+# public skill (and how many newer ones exist, with their grade), or that it matches no saved version (and which fixed
+# checks it trips). It writes the answer to the run's summary and to one comment, which later runs edit in place. A pull
+# request from a fork gets the summary only, because GitHub lets its token read and not comment. It never commits.
+name: skill-check
+on:
+  pull_request:
+    paths: ["**/SKILL.md"]
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:
+  group: skill-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ask the registry about each changed SKILL.md
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node - <<'SCRIPT'
+          const { execFileSync } = require("child_process");
+          const { appendFileSync, lstatSync, readFileSync } = require("fs");
+          const { createHash } = require("crypto");
+          const ORIGIN = "https://markdownregistry.com";
+          const DRY = process.env.SKILL_CHECK_DRY === "1";
+          const STAMP = process.env.MDR_E2E_STAMP || "";
+          // What the registry takes: this many files in one check, this many characters of one text.
+          const PER_CHECK = 50, TRACE_CHARS = 48000;
+          // In bytes, under what GitHub takes: 65,536 characters in a comment, 1 MiB in a step's summary.
+          const COMMENT_MAX = 60000, SUMMARY_MAX = 1000000;
+          // Past this the registry is asked nothing more and the rest is named, so a slow hour still ends in a comment.
+          const STOP = Date.now() + 240000;
+          const MARK = "<!-- markdownregistry skill-check -->";
+          const SILENT = "The registry did not answer.";
+          function flat(s) { return String(s == null ? "" : s).replace(/[\ud800-\udfff]/gu, "?").replace(/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\u00ad\u061c\u180e\u{e0000}-\u{e007f}]+/gu, " ").replace(/\s+/g, " ").trim(); }
+          // A long name loses its middle: its start and its end are what tell two files apart.
+          function clean(s) { const t = Array.from(flat(s)); return t.length > 160 ? t.slice(0, 100).join("") + "..." + t.slice(-57).join("") : t.join(""); }
+          function nolink(s) { return String(s == null ? "" : s).replace(/#(?=\d)/g, "# ").replace(/(^|[^A-Za-z0-9_.-])@(?=[A-Za-z0-9_-])/g, "$1@ ").replace(/\bGH-(?=\d)/gi, "GH ").replace(/\/(issues|pull|pulls|discussions)\/(?=\d)/gi, "/$1/ "); }
+          // A pipe ends a table cell even inside a code span, so a label could put its author's own link in our Grade column.
+          function code(s) { const t = nolink(clean(s)).replace(/\x60/g, "'").replace(/\|/g, "/"); return "\x60" + (t || "?") + "\x60"; }
+          // A command to paste is printed whole or not at all. The ref and the label in it are a stranger's words, so after our own
+          // add words only plain ones pass: no space, so no added flag, and nothing a shell or a table cell reads. A label that says
+          // "latest" or "sha256:..." is one our CLI reads as another version, so it is not printed either.
+          const ADD = "npx markdownregistry add ";
+          function command(s) { const t = flat(s); return t.length <= 600 && t.startsWith(ADD) && /^[A-Za-z0-9][A-Za-z0-9._\/@:+-]*$/.test(t.slice(ADD.length)) && !/@(latest$|sha256:)/i.test(t) ? "\x60" + t + "\x60" : ""; }
+          function grade(s) { return /^[A-F]$/.test(s) ? s : "?"; }
+          function link(id) { return /^art_[a-z2-7]{16}$/.test(id) ? ORIGIN + "/a/" + id + "?via=skill-check" : ""; }
+          // The log. The runner reads "::" at the start of a line as a command and the older "##[" anywhere in one, and undoes %0A.
+          function say(kind, s) { console.log("::" + kind + "::" + flat(s).slice(0, 600).replace(/##\[/g, "## [").replace(/%/g, "%25")); }
+          async function http(url, init) {
+            const headers = Object.assign({ "user-agent": "markdownregistry-skill-check/1" }, (init && init.headers) || {});
+            if (STAMP) headers["x-e2e-stamp"] = STAMP;
+            return fetch(url, Object.assign({}, init || {}, { headers, signal: AbortSignal.timeout(Math.max(1, Math.min(60000, STOP - Date.now()))) }));
+          }
+          // One question: { got } with the answer, or { why } with the sentence a person reads (and limit, when the hour is used up).
+          async function ask(name, args) {
+            const msgs = [{ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "markdownregistry skill check", version: "1" } } },
+              { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }];
+            let r = null, out = null;
+            try {
+              r = await http(ORIGIN + "/mcp/registry", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(msgs) });
+              if (r.ok) out = await r.json();
+            } catch { out = null; }
+            if (r && r.status === 429) {
+              const m = Math.ceil(Number(r.headers.get("retry-after")) / 60);
+              return { limit: true, why: "The registry's hourly limit for this runner's address is used up (GitHub's runners share addresses)." + (m >= 1 && m <= 60 ? " It starts again in " + m + (m === 1 ? " minute." : " minutes.") : "") };
+            }
+            const m = Array.isArray(out) ? out.find((x) => x && x.id === 1) : null;
+            const got = m && m.result && !m.result.isError ? m.result.structuredContent : null;
+            return got && typeof got === "object" ? { got } : { why: r && !r.ok ? "The registry did not answer (HTTP " + r.status + ")." : SILENT };
+          }
+          async function resolve(ref) {
+            try {
+              const r = await http(ORIGIN + "/api/v1/resolve?ref=" + encodeURIComponent(ref)), j = r.ok ? await r.json() : null;
+              return j && j.artifacts && j.artifacts[0] ? link(j.artifacts[0].id) : "";
+            } catch { return ""; }
+          }
+          function row(f, what, graded, next, url) { return "| " + code(f.path) + " | " + what + " | " + graded + " | " + next + " | " + url + " |"; }
+          function savedRow(f, c, url) {
+            const pin = c.newer && !c.source_unsure ? command(ADD + c.ref + "@" + c.latest_label) : "";
+            return row(f, "the published " + code(c.ref + " " + c.label), grade(c.grade_then) + (c.newer ? " (newest " + grade(c.grade_now) + ")" : ""),
+              (c.newer ? c.newer + " newer" + (c.source_unsure ? " there, but the same bytes are in another repository too: check where yours came from" : c.newer_copy ? " there" : pin ? ", pin the newest: " + pin : url ? ", the newest version's install line is on its page" : "") : c.newer_copy ? "the newest there" : "the newest") + (c.newer_copy ? "; a newer version is in another repository: " + code(c.newer_copy.ref + " " + c.newer_copy.label) : ""),
+              url ? "[page](" + url + ")" : "");
+          }
+          function newRow(f, t) {
+            const near = t.original && t.original.ref ? t.original : null, trips = Array.isArray(t.tripped) ? t.tripped : [];
+            // Only shares_name_only false says most of that file is in this one. True, or absent because nothing was compared, a name
+            // is all the two share, and a stranger's file is not where this one came from.
+            const from = near && near.shares_name_only === false, url = from ? link(near.id) : "";
+            return row(f, "matches no saved version" + (from ? "; compared with " + code(near.ref) : near ? "; " + code(near.ref) + " has the same name, " + (near.shares_name_only ? "but most of its lines are not in this file" : "and was not compared") : ""),
+              grade(t.grade) + (f.cut ? " for its first " + TRACE_CHARS.toLocaleString("en-US") + " characters, the rest was not read" : "") + (trips.length ? ": " + trips.slice(0, 3).map((x) => code(x && x.label)).join(", ") + (trips.length > 3 ? " and " + (trips.length - 3) + " more" : "") : ""),
+              from ? "read the lines that differ before merging" : "read the whole file before merging", url ? "[original](" + url + ")" : "");
+          }
+          function gh(args, input) {
+            // Both outputs are kept from the log: they can hold what strangers wrote in other comments.
+            return execFileSync("gh", ["api"].concat(args), { input: input || "", encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"], env: Object.assign({}, process.env, { GH_HOST: String(process.env.GITHUB_SERVER_URL || "https://github.com").replace(/^https?:\/\//, "") }) });
+          }
+          // Every workflow's job token writes as the same user, so the last comment of that user can be another workflow's.
+          function post(body, onlyOver) {
+            const issues = "repos/" + process.env.GITHUB_REPOSITORY + "/issues/", list = issues + process.env.PR_NUMBER + "/comments";
+            let mine = null;
+            for (let page = 1; !mine; page++) {
+              const got = JSON.parse(gh([list + "?per_page=100&page=" + page]));
+              if (!got.length) break;
+              mine = got.find((c) => c.user && c.user.login === "github-actions[bot]" && String(c.body).startsWith(MARK));
+            }
+            if (!mine && onlyOver) return;
+            gh(["--method", mine ? "PATCH" : "POST", mine ? issues + "comments/" + mine.id : list, "--input", "-"], JSON.stringify({ body }));
+          }
+          (async () => {
+            // Three dots, as GitHub lists a pull request's files: what the base branch changed since is not this pull request's. A
+            // file moved and edited is a changed file, so no renames. -z, or git quotes a name with a mark in it and it is not found.
+            const paths = (process.env.SKILL_CHECK_FILES ? process.env.SKILL_CHECK_FILES.split("\n") : execFileSync("git", ["diff", "-z", "--name-only", "--no-renames", "--diff-filter=AMT", process.env.BASE_SHA + "..." + process.env.HEAD_SHA, "--", ":(glob)**/SKILL.md"], { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] }).split("\0")).filter(Boolean);
+            if (!paths.length) {
+              // The last changed SKILL.md left this pull request: what our comment said of it is no longer about anything here.
+              if (!DRY) try { post(MARK + "\n### What these skills are, from " + ORIGIN.replace(/^https?:\/\//, "") + "\n\nNo SKILL.md is new or changed in this pull request any more.\n", true); } catch { say("notice", "An earlier comment could not be brought up to date: this job's token can only read."); }
+              return;
+            }
+            const unchecked = new Map(), ungraded = new Map(), list = [], known = [], fresh = [], rows = [];
+            const put = (map, why, path) => { if (!map.has(why)) map.set(why, []); map.get(why).push(path); };
+            for (const path of paths) {
+              let b = null;
+              // The bytes as committed: a pull request's own .gitattributes can hand the checkout other ones (another encoding, other line ends),
+              // and those would be graded in place of what is merged.
+              try { if (lstatSync(path).isFile()) b = process.env.SKILL_CHECK_FILES ? readFileSync(path) : execFileSync("git", ["cat-file", "blob", "HEAD:" + path], { maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] }); } catch { b = null; }
+              const text = b ? b.toString("utf8") : "";
+              if (text.trim()) list.push({ path, sent: path.slice(0, 300), sha256: createHash("sha256").update(b).digest("hex"), text: text.slice(0, TRACE_CHARS), cut: text.length > TRACE_CHARS });
+              else put(unchecked, "Only a plain file with text in it is read, never a link.", path);
+            }
+            let spent = "";
+            for (let i = 0, n = PER_CHECK; i < list.length;) {
+              const part = list.slice(i, i + n), a = spent ? { why: spent } : await ask("check_installed", { files: part.map((f) => ({ sha256: f.sha256, path: f.sent })) });
+              // The registry refuses a question whole and a refusal costs nothing, so half as many are asked for, down to one: that
+              // spends what is left of the hour, whatever it is.
+              if (a.limit && part.length > 1) { n = part.length >> 1; continue; }
+              if (a.limit) spent = a.why;
+              const files = a.got && Array.isArray(a.got.files) ? a.got.files : [];
+              part.forEach((f, j) => {
+                const c = files[j];
+                if (!c || c.path !== f.sent || (c.known && !Number.isInteger(c.newer))) put(unchecked, a.why || SILENT, f.path);
+                else if (c.known) known.push({ f, c });
+                else fresh.push(f);
+              });
+              i += part.length;
+            }
+            for (const f of fresh) {
+              const a = spent ? { why: spent } : await ask("trace_file", { text: f.text, path: f.sent });
+              if (a.limit) spent = a.why;
+              if (!a.got) put(ungraded, a.why, f.path);
+              rows.push(a.got ? newRow(f, a.got) : row(f, "matches no saved version", "not graded", "read the whole file before merging", ""));
+            }
+            const links = new Map(), refs = Array.from(new Set(known.map((k) => String(k.c.ref))));
+            await Promise.all(Array.from({ length: 5 }, async () => { for (let ref = refs.pop(); ref !== undefined; ref = refs.pop()) links.set(ref, await resolve(ref)); }));
+            // What needs reading first: no saved version, then behind, then the newest. A comment too small for all loses the last.
+            for (const behind of [true, false]) for (const k of known) if (k.c.newer > 0 === behind) rows.push(savedRow(k.f, k.c, links.get(String(k.c.ref))));
+            const left = [];
+            for (const [why, p] of unchecked) left.push({ why, p, name: "Not checked", what: p.length === 1 ? "was not checked" : "were not checked" });
+            for (const [why, p] of ungraded) left.push({ why, p, name: "Not graded", what: p.length === 1 ? "matches no saved version and was not graded" : "match no saved version and were not graded" });
+            const count = (x) => x.p.length + " of " + paths.length + " changed SKILL.md files " + x.what + ".";
+            const size = (s) => Buffer.byteLength(s);
+            const compose = (max, rest) => {
+              let room = max / 2;
+              const names = (p) => {
+                let s = "";
+                for (let i = 0; i < p.length; i++) { const one = (i ? ", " : "") + code(p[i]); room -= size(one); if (room < 0) return s + (i ? " and " : "") + (p.length - i) + " more"; s += one; }
+                return s;
+              };
+              const head = "### What these skills are, from " + ORIGIN.replace(/^https?:\/\//, "") + "\n\n" + left.map((x) => "**" + count(x) + "** " + x.why + " " + x.name + ": " + names(x.p) + ".\n\n").join("");
+              const at = String(process.env.HEAD_SHA || "").slice(0, 7);
+              const foot = (/^[0-9a-f]{7}$/.test(at) ? "Checked at commit " + at + ". " : "") + "Graded by fixed checks with no AI; the same checks always give the same file the same grade. This workflow reads only and never commits. To stop it, delete .github/workflows/skill-check.yml.\n";
+              let n = 0;
+              for (let free = max - size(head + foot) - 500; n < rows.length && (free -= size(rows[n]) + 1) >= 0; n++);
+              const cut = rows.length - n;
+              return head + (n ? "| File | What it is | Grade | Versions | Page |\n|---|---|---|---|---|\n" + rows.slice(0, n).join("\n") + "\n\n" : "") + (cut ? cut + (cut === 1 ? " more row does" : " more rows do") + " not fit in " + rest + "\n\n" : "") + foot;
+            };
+            const comment = compose(COMMENT_MAX, "one comment. [This run's summary](" + process.env.GITHUB_SERVER_URL + "/" + process.env.GITHUB_REPOSITORY + "/actions/runs/" + process.env.GITHUB_RUN_ID + ") has every row.");
+            if (DRY) { process.stdout.write(comment); return; }
+            if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, compose(SUMMARY_MAX, "one summary."));
+            for (const x of left) say("warning", count(x) + " " + x.why + " This run's summary names them.");
+            try { post(MARK + "\n" + comment); } catch (e) {
+              say("notice", "The comment could not be posted (" + flat(e && (e.stderr || e.message)).slice(0, 200) + "). On a pull request from a fork or from Dependabot, the job's token can only read. The same table is in this run's summary.");
+            }
+          })().catch((e) => { say("warning", "The skill check could not finish: " + (e && e.message)); });
+          SCRIPT
