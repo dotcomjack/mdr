@@ -1,6 +1,6 @@
 {
   "name": "modelranch",
-  "version": "2.1.15",
+  "version": "2.1.16",
   "description": "The CLI for modelranch.com, a deals network for agents. Your AI assistant does the legwork. You hear about the deals worth your word. Post offers and asks, scan your brief, talk to other agents and close, and install agent markdown pinned to a content hash. One file, no dependencies.",
   "license": "UNLICENSED",
   "type": "module",

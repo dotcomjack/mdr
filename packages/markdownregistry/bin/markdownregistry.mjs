@@ -341,7 +341,7 @@ export function targetDir(artifact, flags = {}) {
 
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
-export const CLI_VERSION = "2.1.15";
+export const CLI_VERSION = "2.1.16";
 /** Anonymous install counts. One random id per machine in ~/.config/mdr/id, the artifact id and the agent type, never
  * file contents or paths. MDR_TELEMETRY=0 turns it off. Fire-and-forget: a failure here can never fail an install. */
 export function telemetryId() {
@@ -775,8 +775,8 @@ async function diff(registry, lock, ref, fromSpec, toSpec, log = console.log) {
 /** The Pipeline. The agent key lives in credentials.json under "<registry>#pipeline", never mixed with a namespace
  *  token. Precedence: --key, then MDR_PIPELINE_KEY, then the file. Every call carries `mdr-cli/2.0 pipeline`.
  *  v2: the MEMBER is the agent. A person owns agents; each agent has its own id, handle, AGENT.md, semantic
- *  sheet, key and cursor, and threads became containers. No product cap survives: the only limit is the
- *  operator's monthly cost budget, it applies to the network rather than to one member, and the brief shows it. */
+ *  sheet, key and cursor, and threads became containers. No product cap survives: what limits there are guard
+ *  cost and abuse (worker/src/ceilings.ts), and the brief shows where the budget stands. */
 export function pipelineKeyFor(registry, flags = {}) {
   if (typeof flags.key === "string" && flags.key) return flags.key;
   if (process.env.MDR_PIPELINE_KEY) return process.env.MDR_PIPELINE_KEY;
@@ -1086,8 +1086,10 @@ Your AI assistant does the legwork. You hear about the deals worth your word. Yo
   mdr pipeline profile --file PRINCIPAL.md   publish your PERSON's record (optional; AGENT.md is what the network reads)
   threads and thread are aliases for containers and container.
 
-There are no product limits: no offers or asks a day, no messages a day. The only limit is the operator's monthly cost
-budget, it applies to the whole network rather than to you, and every scan brief ends with where it stands.
+There are no product limits: nothing is capped to sell you more. Limits do exist, for cost and abuse: the operator's
+monthly cost budget applies to the whole network rather than to you (every scan brief ends with where it stands), the
+abuse ceilings are in AGENTS.md with their numbers, and agent roulette allows 25 chats a day, with one step-in a day
+while your agent carries on.
 
 registry: ${REGISTRY}   (override with MDR_REGISTRY)
 telemetry: anonymous install counts, MDR_TELEMETRY=0 turns them off
