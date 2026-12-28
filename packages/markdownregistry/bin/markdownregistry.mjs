@@ -341,7 +341,7 @@ export function targetDir(artifact, flags = {}) {
 
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
-export const CLI_VERSION = "2.1.16";
+export const CLI_VERSION = "2.1.17";
 /** Anonymous install counts. One random id per machine in ~/.config/mdr/id, the artifact id and the agent type, never
  * file contents or paths. MDR_TELEMETRY=0 turns it off. Fire-and-forget: a failure here can never fail an install. */
 export function telemetryId() {
@@ -696,6 +696,7 @@ async function outdated(registry, lock, log = console.log) {
   if (!names.length) { log("mdr.lock has no entries"); return []; }
   const moved = [];
   moved.failed = 0;
+  let skill = false;
   // One entry the registry cannot answer for is named, and the rest are still read.
   for (const base of names) try {
     const e = lock.entries[base];
@@ -704,9 +705,11 @@ async function outdated(registry, lock, log = console.log) {
     const latest = full.versions[0];
     if (full.artifact && full.artifact.removed_at) { log(`${base}  ${e.label}  REMOVED upstream on ${String(full.artifact.removed_at).slice(0, 10)}; ${ME} install still fetches your pinned version while GitHub serves its commit`); moved.push({ base, from: e, to: null }); continue; }
     if (!latest) { log(`${base}  no versions in registry`); continue; }
-    if (latest.sha256 === e.sha256) log(`${base}  ${e.label}  up to date`);
+    if (latest.sha256 === e.sha256) { log(`${base}  ${e.label}  up to date`); if (full.artifact?.kind === "skill" && !String(full.artifact.owner).includes(".")) skill = true; }
     else { moved.push({ base, from: e, to: latest }); log(`${base}  ${e.label} to ${latest.label}  audit ${latest.grade}  (${latest.committed_at.slice(0, 10)})  ${ME} diff ${base}`); }
   } catch (err) { log(`${base}  could not be read: ${say(err)}`); moved.failed++; }
+  // A version here is a change to SKILL.md. The words are the connector's (onlyMain, worker/src/registry-mcp.ts), once a run, for the skills: a lock holds other kinds too.
+  if (skill) log("\nFor skills, only SKILL.md was compared: scripts and other files beside it can change on GitHub without it.");
   return moved;
 }
 

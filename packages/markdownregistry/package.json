@@ -1,6 +1,6 @@
 {
   "name": "markdownregistry",
-  "version": "2.1.16",
+  "version": "2.1.17",
   "description": "Install agent skills and instruction files (SKILL.md, AGENTS.md, CLAUDE.md, Cursor rules) pinned to the exact version markdownregistry.com saved, see what changed upstream with its grade, and keep a lockfile. One file, no dependencies.",
   "license": "UNLICENSED",
   "type": "module",
